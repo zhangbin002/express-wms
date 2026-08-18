@@ -1,0 +1,5 @@
+build/
+models/*.txt
+models/PP-OCRv4_mobile_*_infer/
+third_party/paddle_inference_install_dir/
+.DS_Store
