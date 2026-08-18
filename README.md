@@ -60,9 +60,12 @@ bash scripts/download_models.sh
 
 ```sh
 cmake -S . -B build \
-  -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix opencv@4)"
+  -DCMAKE_PREFIX_PATH="$(brew --prefix qt)" \
+  -DOpenCV_DIR="$(brew --prefix opencv@4)/lib/cmake/opencv4"
 cmake --build build
 ```
+
+`opencv@4` 是 keg-only 公式，CMake 配置文件在 `lib/cmake/opencv4`，不能只靠 `CMAKE_PREFIX_PATH` 找到。如果本机还装了默认的 `opencv`（目前是 5.x），不指定 `OpenCV_DIR` 时会误用 5.x 并报版本不兼容。CMakeLists 在 macOS 上也会自动探测 Homebrew 的 `opencv@4`。
 
 ### 运行
 

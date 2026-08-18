@@ -17,6 +17,25 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS
     Multimedia
     MultimediaWidgets
 )
+
+# Homebrew opencv@4 is keg-only and installs OpenCVConfig.cmake under
+# lib/cmake/opencv4. find_package(OpenCV) does not match that path via
+# CMAKE_PREFIX_PATH, so it picks the default opencv formula (currently 5.x).
+if(NOT OpenCV_DIR)
+    foreach(_opencv4_prefix
+        "$ENV{HOMEBREW_PREFIX}"
+        /opt/homebrew
+        /usr/local
+    )
+        set(_opencv4_dir "${_opencv4_prefix}/opt/opencv@4/lib/cmake/opencv4")
+        if(EXISTS "${_opencv4_dir}/OpenCVConfig.cmake")
+            set(OpenCV_DIR "${_opencv4_dir}")
+            break()
+        endif()
+        unset(_opencv4_dir)
+    endforeach()
+    unset(_opencv4_prefix)
+endif()
 find_package(OpenCV 4 REQUIRED COMPONENTS core imgcodecs imgproc)
 
 set(PADDLE_INFERENCE_DIR
