@@ -5,6 +5,6 @@
 .pytest_cache
 build
 build-*
-third_party
+apps/qt-client/third_party
 **/__pycache__
 **/*.pyc

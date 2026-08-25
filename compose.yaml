@@ -3,7 +3,7 @@ services:
     image: express-wms-ocr:latest
     build:
       context: .
-      dockerfile: ocr-service/Dockerfile
+      dockerfile: services/ocr/Dockerfile
     restart: unless-stopped
     environment:
       OCR_API_KEY: ${OCR_API_KEY:-}

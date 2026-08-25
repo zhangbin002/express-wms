@@ -1,5 +1,83 @@
 # Smart Warehouse C++ Demos
 
+## Monorepo 目录
+
+```text
+apps/qt-client/       Qt 桌面客户端及其 Paddle C++ third_party
+apps/android-client/  未来 Android 客户端
+services/ocr/         Python/FastAPI OCR 服务
+services/wms/         C++11 TCP/SQLite WMS 服务
+shared/wms_protocol/  Qt 与 WMS 共用的二进制协议
+models/               Qt local OCR 与 Docker OCR 共用模型
+```
+
+## 推荐使用流程
+
+日常开发、前端发布和后端发布是三套不同流程，不需要每次执行所有构建命令。
+
+### 发布 Qt 前端
+
+准备配置和模型：
+
+```sh
+cp .env.example .env
+bash scripts/download_models.sh
+```
+
+在 `.env` 中设置实际服务端 IP、OCR API Key 和 WMS 端口，然后构建远程 OCR 版 Qt 客户端：
+
+```sh
+cmake -S apps/qt-client -B build/qt-remote \
+  -DOCR_BACKEND=remote \
+  -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qt
+cmake --build build/qt-remote
+ctest --test-dir build/qt-remote --output-on-failure
+```
+
+前端产物：
+
+```text
+build/qt-remote/camera_demo.app
+```
+
+### 发布全部后端
+
+不需要提前执行 `build/all`，也不需要手动执行 `docker compose build`。打包脚本会测试 WMS，并自动构建 OCR、WMS 两个 Docker 镜像：
+
+```sh
+./scripts/package_backend.sh 1.0.0
+```
+
+后端离线部署包：
+
+```text
+dist/express-wms-backend-1.0.0.tar.gz
+```
+
+复制到后端电脑后：
+
+```sh
+tar -xzf express-wms-backend-1.0.0.tar.gz
+cd express-wms-backend-1.0.0
+./start.sh
+```
+
+### `build/all` 的用途
+
+`build/all` 只用于开发阶段一次性验证 Qt 客户端、原生 WMS 服务端、共享协议和全部 C++ 测试：
+
+```sh
+cmake -S . -B build/all \
+  -DBUILD_QT_CLIENT=ON \
+  -DBUILD_WMS_SERVER=ON \
+  -DOCR_BACKEND=remote \
+  -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qt
+cmake --build build/all
+ctest --test-dir build/all --output-on-failure
+```
+
+它不会生成 Docker 镜像，也不是发布前端或打包后端的必要步骤。
+
 ## 摄像头拍照与 OCR Demo
 
 这是一个基于 Qt6、PaddleOCR、Paddle Inference 和 OpenCV 的 C++17 macOS 应用，支持：
@@ -44,7 +122,7 @@ brew install qt opencv@4
 SDK 和模型文件不提交到代码仓库。本地动态库版本需要 SDK 和模型：
 
 ```sh
-bash scripts/setup_paddle_sdk.sh
+bash apps/qt-client/scripts/setup_paddle_sdk.sh
 bash scripts/download_models.sh
 ```
 
@@ -70,11 +148,11 @@ bash scripts/download_models.sh
 本地动态库版本：
 
 ```sh
-cmake -S . -B build-local \
+cmake -S apps/qt-client -B build/qt-local \
   -UOpenCV_DIR \
   -DOCR_BACKEND=local \
   -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qt
-cmake --build build-local
+cmake --build build/qt-local
 ```
 
 `opencv@4` 是 keg-only 公式。项目会自动探测 `/opt/homebrew/opt/opencv@4` 和 `/usr/local/opt/opencv@4`；`-UOpenCV_DIR` 用于清除构建目录中可能残留的错误路径。这里使用固定的 Apple Silicon Homebrew 路径，避免 `brew --prefix` 因 Homebrew API 网络错误返回空值。
@@ -82,18 +160,18 @@ cmake --build build-local
 Docker 服务版本：
 
 ```sh
-cmake -S . -B build-remote \
+cmake -S apps/qt-client -B build/qt-remote \
   -DOCR_BACKEND=remote \
   -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qt
-cmake --build build-remote
+cmake --build build/qt-remote
 ```
 
-`remote` 构建不会查找、链接或打包 Paddle 动态库与本地模型，只编译 HTTP Provider。需要切换后端时必须重新配置并构建，建议始终使用独立的 `build-local` 和 `build-remote` 目录。
+`remote` 构建不会查找、链接或打包 Paddle 动态库与本地模型，只编译 HTTP Provider。需要切换后端时必须重新配置并构建，建议始终使用独立的 `build/qt-local` 和 `build/qt-remote` 目录。
 
 ### 运行
 
 ```sh
-open build-local/camera_demo.app
+open build/qt-local/camera_demo.app
 ```
 
 首次运行时请选择“允许”访问摄像头。如果之前拒绝过权限，请到：
@@ -105,7 +183,7 @@ open build-local/camera_demo.app
 也可以直接识别一张图片并在终端输出结果：
 
 ```sh
-build-local/camera_demo.app/Contents/MacOS/camera_demo --ocr-image image.png
+build/qt-local/camera_demo.app/Contents/MacOS/camera_demo --ocr-image image.png
 ```
 
 ## OCR 双模式
@@ -124,26 +202,26 @@ cp .env.example .env
 设置服务端固定局域网地址和共享 API Key：
 
 ```dotenv
+BACKEND_SERVER_HOST=192.168.1.50
 OCR_PORT=8080
-OCR_SERVICE_URL=http://192.168.1.50:${OCR_PORT}
 OCR_API_KEY=替换为长随机密钥
 ```
 
-执行 `build-remote` 时，CMake 会把工程 `.env` 复制到：
+执行 Qt 构建时，CMake 会把工程 `.env` 复制到：
 
 ```text
 camera_demo.app/Contents/Resources/.env
 ```
 
-Qt 前端启动后自动读取包内配置，并将 `OCR_SERVICE_URL` 中的 `${OCR_PORT}` 替换为同一文件中的端口值。命令行参数和系统环境变量仍可临时覆盖包内值：
+Qt 前端启动后自动读取包内配置，并组合出 `http://BACKEND_SERVER_HOST:OCR_PORT`。命令行参数和旧的 `OCR_SERVICE_URL` 系统环境变量仍可临时覆盖：
 
 ```sh
-build-remote/camera_demo.app/Contents/MacOS/camera_demo \
+build/qt-remote/camera_demo.app/Contents/MacOS/camera_demo \
   --ocr-image image.png \
   --ocr-url http://192.168.1.50:8080
 ```
 
-## 在另一台 Mac 部署 Docker OCR 服务
+## 开发时单独运行 Docker OCR 服务
 
 目标拓扑：
 
@@ -151,7 +229,7 @@ build-remote/camera_demo.app/Contents/MacOS/camera_demo \
 macOS Qt 客户端 ── 局域网 HTTP ──> macOS Docker Desktop 服务端:8080
 ```
 
-服务端需要安装 Docker Desktop。将工程根目录中构建前端时使用的同一份 `.env` 和 `compose.yaml` 复制到服务端同一目录，然后启动：
+本地联调单个 OCR 服务时：
 
 ```sh
 docker compose up -d --build
@@ -175,22 +253,7 @@ curl -H 'X-API-Key: 与服务端一致的密钥' \
 
 Docker 构建会把工程 `models/` 中的 PP-OCRv4 mobile 检测、识别模型及字典复制到镜像 `/models`，服务显式使用这些本地路径并关闭模型源联网检查。镜像启动和 OCR 推理不需要访问互联网。
 
-在开发机导出完整离线镜像：
-
-```sh
-docker compose build ocr
-docker save -o express-wms-ocr.tar express-wms-ocr:latest
-```
-
-构建镜像不需要 `.env`。只有启动服务时才必须提供非空的 `OCR_API_KEY`；缺少密钥时容器会拒绝启动。
-
-将 `express-wms-ocr.tar` 复制到离线服务端后：
-
-```sh
-docker load -i express-wms-ocr.tar
-# 手动复制工程中的 compose.yaml 和同一份 .env 到当前目录
-docker compose up -d --no-build ocr
-```
+正式发布不要单独导出 OCR 镜像，统一使用前文的 `scripts/package_backend.sh` 打包 OCR 和 WMS 两个后端服务。
 
 部署注意事项：
 
@@ -207,23 +270,131 @@ docker compose up -d --no-build ocr
 
 默认限制为单张 10 MB、4000 万像素。OCR 推理并发数为 1：多个客户端可以同时发送请求，但服务端会排队并逐个完成推理。图片大小和像素限制可通过 `.env` 调整。
 
+## WMS TCP + SQLite 服务
+
+WMS 服务端代码位于 `services/wms/`，与 `apps/qt-client/` 和 `services/ocr/` 完全分离。服务端使用 C++11、macOS/Linux POSIX socket、SQLite3 WAL；每个 TCP 客户端连接由一个独立 `std::thread` 处理。
+
+客户端和服务端共享 `shared/wms_protocol/` 中的紧凑二进制协议实现。完整字节级规格见：
+
+```text
+docs/wms-tcp-protocol-v1.md
+```
+
+### WMS 配置
+
+同一份工程 `.env` 会在构建 Qt 应用时嵌入 App，同时可由 WMS 服务端读取：
+
+```dotenv
+BACKEND_SERVER_HOST=192.168.1.50
+WMS_PORT=9090
+WMS_DB_PATH=data/wms.db
+WMS_MAX_CONNECTIONS=128
+WMS_IDLE_TIMEOUT_SEC=300
+WMS_CONNECT_TIMEOUT_MS=5000
+WMS_REQUEST_TIMEOUT_MS=10000
+WMS_LOGIN_USERNAME=admin
+WMS_LOGIN_PASSWORD=wms123456
+```
+
+OCR 和 WMS 部署在同一台电脑，因此共用 `BACKEND_SERVER_HOST`。服务端始终监听 `0.0.0.0:WMS_PORT`，客户端使用 `BACKEND_SERVER_HOST:WMS_PORT` 连接。
+
+### 独立构建服务端
+
+macOS 使用系统 SQLite3；Linux/Ubuntu 需要：
+
+```sh
+sudo apt install build-essential cmake libsqlite3-dev
+```
+
+构建并测试：
+
+```sh
+cmake -S services/wms -B build/services/wms
+cmake --build build/services/wms
+ctest --test-dir build/services/wms --output-on-failure
+```
+
+启动：
+
+```sh
+./build/services/wms/wms_server
+```
+
+构建时工程 `.env` 会自动复制到 `wms_server` 可执行文件同目录，服务启动时固定从该位置读取，不依赖当前工作目录。如需临时使用另一份配置，仍可通过 `--env /path/to/.env` 覆盖。首次启动自动创建 `WMS_DB_PATH` 指定的 SQLite 数据库和订单表。服务关闭可使用 `Ctrl+C`。
+
+### Qt 仓储管理
+
+现有 `camera_demo` 新增“仓储管理”Tab，支持：
+
+- 点击“进入仓储管理”后使用固定账号密码登录，登录框默认填充正确值
+- 退出登录后重新隐藏仓储管理页面
+- 显示 TCP 连接、异常断开和指数退避重连状态
+- 手动重连
+- 手动入库
+- 按订单号查询及按状态刷新列表
+- 修改姓名、手机号、地址和两级货架位置
+- 手动出库
+- 软删除订单
+- 使用 `row_version` 检测多客户端并发修改冲突
+
+WMS 客户端在独立 `QThread` 中维护 `QTcpSocket` 长连接，界面线程不会执行阻塞网络操作。本阶段 OCR 与仓储功能相互独立，不会根据识别结果自动入库或出库。
+
+数据库字段包括订单号、姓名、手机号、收货地址、一级货架、二级货架、库存状态、入库/出库时间和并发版本号。订单号由 SQLite UNIQUE 约束保证唯一。
+
+## 后端离线打包与迁移
+
+后端部署包同时包含 OCR 和 WMS 两个 Docker 镜像。打包前需准备真实 `.env`、PaddleOCR 模型，并确保 Docker 正常运行。
+
+一键编译、测试并打包：
+
+```sh
+bash scripts/package_backend.sh
+```
+
+也可以指定版本和输出目录：
+
+```sh
+bash scripts/package_backend.sh 1.0.0 /path/to/output
+```
+
+脚本会：
+
+1. 构建并测试 C++11 WMS 服务端
+2. 构建包含离线模型的 OCR 镜像
+3. 构建包含 SQLite3 运行库的 WMS 镜像
+4. 导出两个镜像到一个 `backend-images.tar`
+5. 打包 Compose、`.env`、启停脚本、SHA256 和平台清单
+6. 生成 `dist/express-wms-backend-版本.tar.gz`
+
+复制到另一台相同 CPU 架构的电脑后：
+
+```sh
+tar -xzf express-wms-backend-版本.tar.gz
+cd express-wms-backend-版本
+./start.sh
+```
+
+目标电脑只需要 Docker 和 Docker Compose，不需要源码、编译器、Python、Paddle或 SQLite 开发包，运行期间不需要互联网。
+
 ## 测试
 
 C++ 远程 Provider 测试：
 
 ```sh
-cmake -S . -B build-remote \
+cmake -S apps/qt-client -B build/qt-remote \
   -DOCR_BACKEND=remote \
   -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qt
-cmake --build build-remote
-ctest --test-dir build-remote --output-on-failure
+cmake --build build/qt-remote
+ctest --test-dir build/qt-remote --output-on-failure
 ```
+
+该测试集同时覆盖协议编解码、SQLite Repository、16 客户端并发 TCP 服务和 Qt 长连接客户端。
 
 OCR 服务 API 测试：
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r ocr-service/requirements-dev.txt
-python -m pytest ocr-service/tests
+python -m pip install -r services/ocr/requirements-dev.txt
+python -m pytest services/ocr/tests
 ```

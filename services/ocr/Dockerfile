@@ -21,7 +21,7 @@ RUN sed -i "s|http://ports.ubuntu.com/ubuntu-ports|${UBUNTU_MIRROR}|g" /etc/apt/
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /service
-COPY ocr-service/requirements.txt .
+COPY services/ocr/requirements.txt .
 RUN python3 -m pip install --no-cache-dir --upgrade pip \
     && python3 -m pip install --no-cache-dir -r requirements.txt
 
@@ -32,7 +32,7 @@ RUN useradd --create-home --uid 10001 ocr \
 COPY --chown=ocr:ocr models/PP-OCRv4_mobile_det_infer /models/PP-OCRv4_mobile_det_infer
 COPY --chown=ocr:ocr models/PP-OCRv4_mobile_rec_infer /models/PP-OCRv4_mobile_rec_infer
 COPY --chown=ocr:ocr models/ppocr_keys_v1.txt /models/ppocr_keys_v1.txt
-COPY --chown=ocr:ocr ocr-service/app ./app
+COPY --chown=ocr:ocr services/ocr/app ./app
 USER ocr
 
 EXPOSE 8080
