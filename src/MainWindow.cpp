@@ -21,24 +21,40 @@
 #include <QVideoWidget>
 #include <QWidget>
 
-MainWindow::MainWindow(QWidget *parent)
+#include <utility>
+
+MainWindow::MainWindow(OcrConfiguration configuration, QWidget *parent)
     : QMainWindow(parent),
-      ocrEngine_(std::make_unique<OcrEngine>())
+      ocrEngine_(std::make_unique<OcrEngine>(std::move(configuration)))
 {
     buildUi();
     connect(&ocrWatcher_, &QFutureWatcher<OcrResponse>::finished,
             this, &MainWindow::handleOcrFinished);
+#if defined(OCR_BACKEND_REMOTE)
+    connect(&remoteReadyWatcher_, &QFutureWatcher<QString>::finished,
+            this, &MainWindow::handleRemoteReadyChecked);
+#endif
     requestCameraPermission();
+#if defined(OCR_BACKEND_REMOTE)
+    checkRemoteReady();
+#endif
 }
 
 MainWindow::~MainWindow()
 {
     ocrWatcher_.waitForFinished();
+#if defined(OCR_BACKEND_REMOTE)
+    remoteReadyWatcher_.waitForFinished();
+#endif
 }
 
 void MainWindow::buildUi()
 {
-    setWindowTitle(tr("摄像头拍照与 PaddleOCR Demo"));
+#if defined(OCR_BACKEND_REMOTE)
+    setWindowTitle(tr("摄像头拍照与 PaddleOCR Demo（Docker 服务版）"));
+#else
+    setWindowTitle(tr("摄像头拍照与 PaddleOCR Demo（本地动态库版）"));
+#endif
     resize(1250, 720);
 
     auto *centralWidget = new QWidget(this);
@@ -71,6 +87,24 @@ void MainWindow::buildUi()
     previewLayout->addWidget(videoWidget_, 2);
     previewLayout->addWidget(resultPanel, 1);
 
+#if defined(OCR_BACKEND_REMOTE)
+    auto *ocrConfigLayout = new QHBoxLayout;
+    checkOcrServiceButton_ = new QPushButton(tr("测试 OCR 服务"), centralWidget);
+
+    const OcrConfiguration ocrConfiguration = ocrEngine_->configuration();
+    ocrServiceLabel_ = new QLabel(
+        ocrConfiguration.serviceUrl.isEmpty()
+            ? tr("未在 .env 中配置 OCR_SERVICE_URL")
+            : ocrConfiguration.serviceUrl.toString(),
+        centralWidget);
+    ocrServiceLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+
+    ocrConfigLayout->addWidget(new QLabel(tr("OCR 后端：Docker 服务"), centralWidget));
+    ocrConfigLayout->addWidget(new QLabel(tr("服务地址："), centralWidget));
+    ocrConfigLayout->addWidget(ocrServiceLabel_, 1);
+    ocrConfigLayout->addWidget(checkOcrServiceButton_);
+#endif
+
     auto *controlsLayout = new QHBoxLayout;
     cameraButton_ = new QPushButton(tr("启动摄像头"), centralWidget);
     captureButton_ = new QPushButton(tr("拍照"), centralWidget);
@@ -82,12 +116,48 @@ void MainWindow::buildUi()
     controlsLayout->addWidget(statusLabel_, 1);
 
     rootLayout->addLayout(previewLayout, 1);
+#if defined(OCR_BACKEND_REMOTE)
+    rootLayout->addLayout(ocrConfigLayout);
+#endif
     rootLayout->addLayout(controlsLayout);
     setCentralWidget(centralWidget);
 
     connect(cameraButton_, &QPushButton::clicked, this, &MainWindow::toggleCamera);
     connect(captureButton_, &QPushButton::clicked, this, &MainWindow::captureFrame);
+#if defined(OCR_BACKEND_REMOTE)
+    connect(
+        checkOcrServiceButton_,
+        &QPushButton::clicked,
+        this,
+        &MainWindow::checkRemoteReady);
+#endif
 }
+
+#if defined(OCR_BACKEND_REMOTE)
+void MainWindow::checkRemoteReady()
+{
+    if (remoteReadyWatcher_.isRunning()) {
+        return;
+    }
+
+    checkOcrServiceButton_->setEnabled(false);
+    setStatus(tr("正在检查局域网 OCR 服务…"));
+    remoteReadyWatcher_.setFuture(QtConcurrent::run([this]() {
+        return ocrEngine_->checkRemoteReady();
+    }));
+}
+
+void MainWindow::handleRemoteReadyChecked()
+{
+    checkOcrServiceButton_->setEnabled(!ocrWatcher_.isRunning());
+    const QString error = remoteReadyWatcher_.result();
+    if (error.isEmpty()) {
+        setStatus(tr("局域网 OCR 服务已就绪。"));
+    } else {
+        setStatus(error, true);
+    }
+}
+#endif
 
 void MainWindow::requestCameraPermission()
 {
@@ -208,6 +278,9 @@ void MainWindow::startOcr(const QImage &image)
     }
 
     captureButton_->setEnabled(false);
+#if defined(OCR_BACKEND_REMOTE)
+    checkOcrServiceButton_->setEnabled(false);
+#endif
     ocrResultEdit_->setPlainText(tr("正在识别…"));
     const QImage imageCopy = image.copy();
     ocrWatcher_.setFuture(QtConcurrent::run([this, imageCopy]() {
@@ -220,7 +293,13 @@ void MainWindow::handleOcrFinished()
     const OcrResponse response = ocrWatcher_.result();
     if (response.isSuccessful()) {
         ocrResultEdit_->setPlainText(response.text);
-        setStatus(tr("OCR 识别完成，耗时 %1 ms。").arg(response.elapsedMs));
+        const QString provider = response.provider == QStringLiteral("remote")
+            ? tr("Docker 服务")
+            : tr("本地动态库");
+        setStatus(
+            tr("OCR 识别完成（%1），耗时 %2 ms。")
+                .arg(provider)
+                .arg(response.elapsedMs));
     } else {
         ocrResultEdit_->setPlainText(response.error);
         setStatus(response.error, true);
@@ -228,6 +307,9 @@ void MainWindow::handleOcrFinished()
 
     captureButton_->setEnabled(
         camera_ && camera_->isActive() && imageCapture_ && imageCapture_->isReadyForCapture());
+#if defined(OCR_BACKEND_REMOTE)
+    checkOcrServiceButton_->setEnabled(!remoteReadyWatcher_.isRunning());
+#endif
 }
 
 void MainWindow::handleCameraError()

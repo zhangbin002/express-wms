@@ -1,5 +1,14 @@
 #include "OcrEngine.h"
 
+#if !defined(OCR_BACKEND_LOCAL) && !defined(OCR_BACKEND_REMOTE)
+#error "Configure the target with OCR_BACKEND_LOCAL or OCR_BACKEND_REMOTE"
+#endif
+
+#if defined(OCR_BACKEND_REMOTE)
+#include "RemoteOcrProvider.h"
+#endif
+
+#if defined(OCR_BACKEND_LOCAL)
 #include "include/postprocess_op.h"
 #include "include/preprocess_op.h"
 #include "include/utility.h"
@@ -12,6 +21,7 @@
 
 #include <paddle_inference_api.h>
 #include <opencv2/imgproc.hpp>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -25,19 +35,26 @@
 #include <utility>
 #include <vector>
 
-class OcrEngine::Impl
+#if defined(OCR_BACKEND_LOCAL)
+class LocalPaddleOcrProvider final : public IOcrProvider
 {
     using TextBox = std::vector<std::vector<int>>;
     using TextBoxes = std::vector<TextBox>;
 
 public:
-    OcrResponse recognize(const QImage &sourceImage)
+    QString name() const override
+    {
+        return QStringLiteral("local");
+    }
+
+    OcrResponse recognize(const QImage &sourceImage) override
     {
         std::lock_guard<std::mutex> lock(mutex_);
         QElapsedTimer timer;
         timer.start();
 
         OcrResponse response;
+        response.provider = name();
         try {
             if (!initialize(response.error)) {
                 response.elapsedMs = timer.elapsed();
@@ -344,9 +361,60 @@ private:
     PaddleOCR::PermuteBatch permuteRecognizer_;
     std::mutex mutex_;
 };
+#endif
 
-OcrEngine::OcrEngine()
-    : impl_(std::make_unique<Impl>())
+class OcrEngine::Impl
+{
+public:
+    explicit Impl(OcrConfiguration configuration)
+        : configuration_(std::move(configuration))
+    {
+#if defined(OCR_BACKEND_REMOTE)
+        provider_ = std::make_unique<RemoteOcrProvider>(configuration_);
+#else
+        provider_ = std::make_unique<LocalPaddleOcrProvider>();
+#endif
+    }
+
+    OcrResponse recognize(const QImage &image)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return provider_->recognize(image);
+    }
+
+    void setConfiguration(const OcrConfiguration &configuration)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        configuration_ = configuration;
+#if defined(OCR_BACKEND_REMOTE)
+        provider_ = std::make_unique<RemoteOcrProvider>(configuration_);
+#endif
+    }
+
+    OcrConfiguration configuration() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return configuration_;
+    }
+
+    QString checkRemoteReady()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+#if defined(OCR_BACKEND_REMOTE)
+        return static_cast<RemoteOcrProvider *>(provider_.get())->checkReady();
+#else
+        return QStringLiteral("当前应用编译为本地动态库 OCR。");
+#endif
+    }
+
+private:
+    OcrConfiguration configuration_;
+    std::unique_ptr<IOcrProvider> provider_;
+    mutable std::mutex mutex_;
+};
+
+OcrEngine::OcrEngine(OcrConfiguration configuration)
+    : impl_(std::make_unique<Impl>(std::move(configuration)))
 {
 }
 
@@ -355,7 +423,24 @@ OcrEngine::~OcrEngine() = default;
 OcrResponse OcrEngine::recognize(const QImage &image)
 {
     if (image.isNull()) {
-        return {QString(), QStringLiteral("拍摄图片为空，无法进行 OCR。"), 0};
+        OcrResponse response;
+        response.error = QStringLiteral("拍摄图片为空，无法进行 OCR。");
+        return response;
     }
     return impl_->recognize(image);
+}
+
+void OcrEngine::setConfiguration(const OcrConfiguration &configuration)
+{
+    impl_->setConfiguration(configuration);
+}
+
+OcrConfiguration OcrEngine::configuration() const
+{
+    return impl_->configuration();
+}
+
+QString OcrEngine::checkRemoteReady()
+{
+    return impl_->checkRemoteReady();
 }

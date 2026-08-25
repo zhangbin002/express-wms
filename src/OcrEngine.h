@@ -1,29 +1,22 @@
 #pragma once
 
-#include <QImage>
-#include <QString>
+#include "OcrProvider.h"
 
 #include <memory>
-
-struct OcrResponse
-{
-    QString text;
-    QString error;
-    qint64 elapsedMs = 0;
-
-    bool isSuccessful() const { return error.isEmpty(); }
-};
 
 class OcrEngine
 {
 public:
-    OcrEngine();
+    explicit OcrEngine(OcrConfiguration configuration = {});
     ~OcrEngine();
 
     OcrEngine(const OcrEngine &) = delete;
     OcrEngine &operator=(const OcrEngine &) = delete;
 
     OcrResponse recognize(const QImage &image);
+    void setConfiguration(const OcrConfiguration &configuration);
+    OcrConfiguration configuration() const;
+    QString checkRemoteReady();
 
 private:
     class Impl;

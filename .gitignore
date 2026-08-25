@@ -1,5 +1,13 @@
 build/
+build-agent/
+build-local/
+build-remote/
 models/*.txt
 models/PP-OCRv4_mobile_*_infer/
 third_party/paddle_inference_install_dir/
+.env
+.test-venv/
+__pycache__/
+.pytest_cache/
+*.pyc
 .DS_Store

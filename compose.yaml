@@ -1,0 +1,27 @@
+services:
+  ocr:
+    image: express-wms-ocr:latest
+    build:
+      context: .
+      dockerfile: ocr-service/Dockerfile
+    restart: unless-stopped
+    environment:
+      OCR_API_KEY: ${OCR_API_KEY:-}
+      OCR_DEVICE: cpu
+      OCR_MAX_CONCURRENCY: ${OCR_MAX_CONCURRENCY:-1}
+      OCR_MAX_UPLOAD_BYTES: ${OCR_MAX_UPLOAD_BYTES:-10485760}
+      OCR_MAX_IMAGE_PIXELS: ${OCR_MAX_IMAGE_PIXELS:-40000000}
+    ports:
+      - "${OCR_BIND_ADDRESS:-0.0.0.0}:${OCR_PORT:-8080}:8080"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          python3 -c "import os,urllib.request;
+          r=urllib.request.Request('http://127.0.0.1:8080/readyz',
+          headers={'X-API-Key':os.environ['OCR_API_KEY']});
+          raise SystemExit(0 if urllib.request.urlopen(r,timeout=5).status==200 else 1)"
+      interval: 30s
+      timeout: 10s
+      start_period: 180s
+      retries: 3

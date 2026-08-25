@@ -22,7 +22,7 @@ class MainWindow final : public QMainWindow
     Q_OBJECT
 
 public:
-    explicit MainWindow(QWidget *parent = nullptr);
+    explicit MainWindow(OcrConfiguration configuration = {}, QWidget *parent = nullptr);
     ~MainWindow() override;
 
 protected:
@@ -33,6 +33,9 @@ private slots:
     void captureFrame();
     void handleCapturedImage(int requestId, const QImage &image);
     void handleOcrFinished();
+#if defined(OCR_BACKEND_REMOTE)
+    void handleRemoteReadyChecked();
+#endif
     void handleCameraError();
     void updateCameraState(bool active);
 
@@ -41,6 +44,9 @@ private:
     void requestCameraPermission();
     void initializeCamera();
     void startOcr(const QImage &image);
+#if defined(OCR_BACKEND_REMOTE)
+    void checkRemoteReady();
+#endif
     void setStatus(const QString &message, bool isError = false);
 
     QVideoWidget *videoWidget_ = nullptr;
@@ -49,6 +55,10 @@ private:
     QLabel *statusLabel_ = nullptr;
     QPushButton *cameraButton_ = nullptr;
     QPushButton *captureButton_ = nullptr;
+#if defined(OCR_BACKEND_REMOTE)
+    QLabel *ocrServiceLabel_ = nullptr;
+    QPushButton *checkOcrServiceButton_ = nullptr;
+#endif
 
     QMediaCaptureSession captureSession_;
     QCamera *camera_ = nullptr;
@@ -56,4 +66,7 @@ private:
     QImage lastCapturedImage_;
     std::unique_ptr<OcrEngine> ocrEngine_;
     QFutureWatcher<OcrResponse> ocrWatcher_;
+#if defined(OCR_BACKEND_REMOTE)
+    QFutureWatcher<QString> remoteReadyWatcher_;
+#endif
 };

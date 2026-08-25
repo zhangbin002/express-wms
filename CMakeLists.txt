@@ -2,14 +2,21 @@ cmake_minimum_required(VERSION 3.21)
 
 project(smart_warehouse_camera_demo VERSION 0.1.0 LANGUAGES CXX)
 
-include(FetchContent)
+include(CTest)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS
+set(OCR_BACKEND "local" CACHE STRING "OCR backend compiled into the application")
+set_property(CACHE OCR_BACKEND PROPERTY STRINGS local remote)
+string(TOLOWER "${OCR_BACKEND}" OCR_BACKEND)
+if(NOT OCR_BACKEND STREQUAL "local" AND NOT OCR_BACKEND STREQUAL "remote")
+    message(FATAL_ERROR "OCR_BACKEND must be local or remote")
+endif()
+
+set(QT_COMPONENTS
     Concurrent
     Core
     Gui
@@ -17,7 +24,22 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS
     Multimedia
     MultimediaWidgets
 )
+if(OCR_BACKEND STREQUAL "remote")
+    list(APPEND QT_COMPONENTS Network)
+    set(OCR_ENV_FILE
+        "${CMAKE_CURRENT_SOURCE_DIR}/.env"
+        CACHE FILEPATH "Environment file embedded into the remote Qt application"
+    )
+    if(NOT EXISTS "${OCR_ENV_FILE}")
+        message(FATAL_ERROR
+            "Remote OCR build requires ${OCR_ENV_FILE}. Copy .env.example to .env first."
+        )
+    endif()
+endif()
+find_package(Qt6 6.5 REQUIRED COMPONENTS ${QT_COMPONENTS})
 
+if(OCR_BACKEND STREQUAL "local")
+include(FetchContent)
 # Homebrew opencv@4 is keg-only and installs OpenCVConfig.cmake under
 # lib/cmake/opencv4. find_package(OpenCV) does not match that path via
 # CMAKE_PREFIX_PATH, so it picks the default opencv formula (currently 5.x).
@@ -76,6 +98,7 @@ target_link_libraries(paddleocr_ops PUBLIC
 target_compile_options(paddleocr_ops PRIVATE
     $<$<COMPILE_LANG_AND_ID:CXX,AppleClang>:-Wno-deprecated-declarations>
 )
+endif()
 
 qt_add_executable(camera_demo
     MANUAL_FINALIZATION
@@ -85,7 +108,14 @@ qt_add_executable(camera_demo
     src/MainWindow.h
     src/OcrEngine.cpp
     src/OcrEngine.h
+    src/OcrProvider.h
 )
+if(OCR_BACKEND STREQUAL "remote")
+    target_sources(camera_demo PRIVATE
+        src/RemoteOcrProvider.cpp
+        src/RemoteOcrProvider.h
+    )
+endif()
 
 target_link_libraries(camera_demo PRIVATE
     Qt6::Core
@@ -94,10 +124,18 @@ target_link_libraries(camera_demo PRIVATE
     Qt6::Widgets
     Qt6::Multimedia
     Qt6::MultimediaWidgets
-    paddleocr_ops
-    "${PADDLE_INFERENCE_LIBRARY}"
 )
-target_include_directories(camera_demo SYSTEM PRIVATE "${PADDLE_INCLUDE_DIR}")
+if(OCR_BACKEND STREQUAL "local")
+    target_compile_definitions(camera_demo PRIVATE OCR_BACKEND_LOCAL)
+    target_link_libraries(camera_demo PRIVATE
+        paddleocr_ops
+        "${PADDLE_INFERENCE_LIBRARY}"
+    )
+    target_include_directories(camera_demo SYSTEM PRIVATE "${PADDLE_INCLUDE_DIR}")
+else()
+    target_compile_definitions(camera_demo PRIVATE OCR_BACKEND_REMOTE)
+    target_link_libraries(camera_demo PRIVATE Qt6::Network)
+endif()
 target_compile_options(camera_demo PRIVATE
     $<$<COMPILE_LANG_AND_ID:CXX,AppleClang>:-Wall;-Wextra;-Wpedantic>
 )
@@ -106,9 +144,12 @@ set_target_properties(camera_demo PROPERTIES
     MACOSX_BUNDLE_BUNDLE_NAME "Camera Demo"
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.smartwarehouse.camera-demo"
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in"
-    BUILD_RPATH "@executable_path/../Frameworks"
 )
 
+if(OCR_BACKEND STREQUAL "local")
+set_target_properties(camera_demo PROPERTIES
+    BUILD_RPATH "@executable_path/../Frameworks"
+)
 add_custom_command(TARGET camera_demo POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory
         "$<TARGET_BUNDLE_CONTENT_DIR:camera_demo>/Resources/models"
@@ -125,5 +166,30 @@ add_custom_command(TARGET camera_demo POST_BUILD
         "$<TARGET_BUNDLE_CONTENT_DIR:camera_demo>/Frameworks"
     COMMENT "Copying Paddle models and runtime into the application bundle"
 )
+else()
+add_custom_target(embed_ocr_env ALL
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+        "$<TARGET_BUNDLE_CONTENT_DIR:camera_demo>/Resources"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${OCR_ENV_FILE}"
+        "$<TARGET_BUNDLE_CONTENT_DIR:camera_demo>/Resources/.env"
+    DEPENDS camera_demo "${OCR_ENV_FILE}"
+    COMMENT "Embedding OCR service configuration into the application bundle"
+)
+endif()
 
 qt_finalize_executable(camera_demo)
+
+if(BUILD_TESTING AND OCR_BACKEND STREQUAL "remote")
+    add_executable(remote_ocr_provider_test
+        tests/RemoteOcrProviderTest.cpp
+        src/RemoteOcrProvider.cpp
+    )
+    target_include_directories(remote_ocr_provider_test PRIVATE src)
+    target_link_libraries(remote_ocr_provider_test PRIVATE
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Network
+    )
+    add_test(NAME remote_ocr_provider_test COMMAND remote_ocr_provider_test)
+endif()
