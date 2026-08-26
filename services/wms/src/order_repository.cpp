@@ -124,7 +124,7 @@ RepositoryResult failure(wms::ErrorCode code, const std::string &message)
 bool validOrder(const wms::Order &order)
 {
     return !order.orderNo.empty() && order.orderNo.size() <= 64
-        && !order.recipientName.empty() && order.recipientName.size() <= 255
+        && order.recipientName.size() <= 255
         && order.phone.size() <= 32 && order.address.size() <= 4096
         && order.shelfPrimary.size() <= 64 && order.shelfSecondary.size() <= 64;
 }

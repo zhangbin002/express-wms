@@ -88,7 +88,7 @@ string8 shelf_primary
 string8 shelf_secondary
 ```
 
-成功响应为完整订单。创建状态固定为 Inbound，订单号全库唯一。
+成功响应为完整订单。创建状态固定为 Inbound，订单号全库唯一且为唯一必填字段；姓名、手机号、地址和两级货架可编码为空字符串，便于摄像头仅识别订单号时自动入库。
 
 ### `0x11 GET_ORDER`
 

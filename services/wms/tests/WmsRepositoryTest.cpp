@@ -17,6 +17,13 @@ int main()
     std::string error;
     assert(repository.initialize(error));
 
+    wms::Order automaticOrder;
+    automaticOrder.orderNo = "AUTO-ONLY-001";
+    wms_server::RepositoryResult automaticCreated =
+        repository.createInbound(automaticOrder);
+    assert(automaticCreated.ok());
+    assert(automaticCreated.order.recipientName.empty());
+
     wms::Order order;
     order.orderNo = "ORDER-001";
     order.recipientName = "Alice";
@@ -78,7 +85,7 @@ int main()
     }
     const wms_server::RepositoryResult list = repository.listOrders(0, 100, 0);
     assert(list.ok());
-    assert(list.total == 9);
+    assert(list.total == 10);
 
     std::remove(path.c_str());
     std::remove((path + "-shm").c_str());

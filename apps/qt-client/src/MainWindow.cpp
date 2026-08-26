@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "OrderNoExtractor.h"
 #include "OrderTableModel.h"
 #include "wms/protocol.hpp"
 
@@ -29,6 +30,7 @@
 #include <QTableView>
 #include <QTabWidget>
 #include <QTextEdit>
+#include <QTimer>
 #include <QtConcurrent>
 #include <QVBoxLayout>
 #include <QVideoWidget>
@@ -43,9 +45,20 @@ MainWindow::MainWindow(
     : QMainWindow(parent),
       ocrEngine_(std::make_unique<OcrEngine>(std::move(ocrConfiguration))),
       wmsConfiguration_(std::move(wmsConfiguration)),
-      wmsClient_(std::make_unique<WmsClient>(wmsConfiguration_))
+      wmsClient_(std::make_unique<WmsClient>(wmsConfiguration_)),
+      orderNoExtractor_(
+          std::make_unique<OrderNoExtractor>(wmsConfiguration_.orderNoRegex)),
+      scanMode_(
+          wmsConfiguration_.defaultScanMode == QStringLiteral("outbound")
+              ? ScanMode::Outbound
+              : ScanMode::Inbound)
 {
     buildUi();
+    scanTimer_ = new QTimer(this);
+    scanTimer_->setInterval(qMax(250, wmsConfiguration_.scanIntervalMs));
+    connect(
+        scanTimer_, &QTimer::timeout,
+        this, &MainWindow::captureAutomaticFrame);
     connect(&ocrWatcher_, &QFutureWatcher<OcrResponse>::finished,
             this, &MainWindow::handleOcrFinished);
 #if defined(OCR_BACKEND_REMOTE)
@@ -65,6 +78,12 @@ MainWindow::MainWindow(
         wmsClient_.get(), &WmsClient::operationFailed,
         this, &MainWindow::handleWmsFailure);
     requestCameraPermission();
+    if (!orderNoExtractor_->isValid()) {
+        setStatus(
+            tr("订单号正则无效，自动入出库已禁用：%1")
+                .arg(orderNoExtractor_->errorString()),
+            true);
+    }
 #if defined(OCR_BACKEND_REMOTE)
     checkRemoteReady();
 #endif
@@ -126,7 +145,7 @@ void MainWindow::buildUi()
     const OcrConfiguration ocrConfiguration = ocrEngine_->configuration();
     ocrServiceLabel_ = new QLabel(
         ocrConfiguration.serviceUrl.isEmpty()
-            ? tr("未在 .env 中配置 OCR_SERVICE_URL")
+            ? tr("未在 .env 中配置 BACKEND_SERVER_HOST / OCR_PORT")
             : ocrConfiguration.serviceUrl.toString(),
         centralWidget);
     ocrServiceLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -141,13 +160,23 @@ void MainWindow::buildUi()
     cameraButton_ = new QPushButton(tr("启动摄像头"), centralWidget);
     captureButton_ = new QPushButton(tr("拍照"), centralWidget);
     openWarehouseButton_ = new QPushButton(tr("进入仓储管理"), centralWidget);
+    scanModeCombo_ = new QComboBox(centralWidget);
+    scanModeCombo_->addItem(tr("入库模式"), QStringLiteral("inbound"));
+    scanModeCombo_->addItem(tr("出库模式"), QStringLiteral("outbound"));
+    scanModeCombo_->setCurrentIndex(
+        scanMode_ == ScanMode::Inbound ? 0 : 1);
+    scanModeStatusLabel_ = new QLabel(centralWidget);
+    updateScanModeUi();
     captureButton_->setEnabled(false);
     statusLabel_ = new QLabel(tr("正在检查摄像头权限…"), centralWidget);
 
     controlsLayout->addWidget(cameraButton_);
     controlsLayout->addWidget(captureButton_);
-    controlsLayout->addWidget(openWarehouseButton_);
+    controlsLayout->addWidget(new QLabel(tr("当前模式："), centralWidget));
+    controlsLayout->addWidget(scanModeCombo_);
+    controlsLayout->addWidget(scanModeStatusLabel_);
     controlsLayout->addWidget(statusLabel_, 1);
+    controlsLayout->addWidget(openWarehouseButton_);
 
     rootLayout->addLayout(previewLayout, 1);
 #if defined(OCR_BACKEND_REMOTE)
@@ -165,6 +194,11 @@ void MainWindow::buildUi()
     connect(
         openWarehouseButton_, &QPushButton::clicked,
         this, &MainWindow::showWarehouseLogin);
+    connect(
+        scanModeCombo_,
+        &QComboBox::currentIndexChanged,
+        this,
+        &MainWindow::requestScanModeChange);
 #if defined(OCR_BACKEND_REMOTE)
     connect(
         checkOcrServiceButton_,
@@ -289,6 +323,7 @@ void MainWindow::handleWmsStateChanged(
     WmsConnectionState state,
     const QString &message)
 {
+    wmsConnectionState_ = state;
     const bool connected = state == WmsConnectionState::Connected;
     wmsConnectionLabel_->setText(message);
     wmsConnectionLabel_->setStyleSheet(
@@ -303,6 +338,33 @@ void MainWindow::handleWmsOrder(
     const WmsOrder &order,
     const QString &operation)
 {
+    if (autoWmsState_ == AutoWmsState::OutboundQueryPending
+        && operation == QStringLiteral("query")
+        && order.orderNo == automaticOrderNo_) {
+        if (order.status == static_cast<quint8>(wms::OrderStatus::Inbound)) {
+            autoWmsState_ = AutoWmsState::OutboundMarkPending;
+            setStatus(tr("自动出库：正在提交订单 %1…").arg(order.orderNo));
+            wmsClient_->markOutbound(order.orderNo, order.rowVersion);
+        } else if (order.status == static_cast<quint8>(wms::OrderStatus::Outbound)) {
+            finishAutomaticOperation(
+                tr("订单 %1 已经出库").arg(order.orderNo), true);
+        } else {
+            finishAutomaticOperation(
+                tr("订单 %1 已删除，不能出库").arg(order.orderNo), false);
+        }
+        return;
+    }
+    if (autoWmsState_ == AutoWmsState::InboundPending
+        && operation == QStringLiteral("inbound")
+        && order.orderNo == automaticOrderNo_) {
+        finishAutomaticOperation(
+            tr("订单 %1 自动入库成功").arg(order.orderNo), true);
+    } else if (autoWmsState_ == AutoWmsState::OutboundMarkPending
+               && operation == QStringLiteral("outbound")
+               && order.orderNo == automaticOrderNo_) {
+        finishAutomaticOperation(
+            tr("订单 %1 自动出库成功").arg(order.orderNo), true);
+    }
     selectedOrder_ = order;
     populateOrderForm(order);
     setWarehouseStatus(tr("操作成功：%1").arg(operation));
@@ -323,6 +385,18 @@ void MainWindow::handleWmsFailure(
     const QString &operation,
     const QString &message)
 {
+    const bool automaticFailure =
+        (autoWmsState_ == AutoWmsState::InboundPending
+         && operation == QStringLiteral("inbound"))
+        || (autoWmsState_ == AutoWmsState::OutboundQueryPending
+            && operation == QStringLiteral("query"))
+        || (autoWmsState_ == AutoWmsState::OutboundMarkPending
+            && operation == QStringLiteral("outbound"));
+    if (automaticFailure) {
+        finishAutomaticOperation(
+            tr("订单 %1 自动操作失败：%2").arg(automaticOrderNo_, message),
+            false);
+    }
     setWarehouseStatus(tr("%1 失败：%2").arg(operation, message), true);
 }
 
@@ -427,10 +501,10 @@ void MainWindow::setWarehouseStatus(const QString &message, bool isError)
         isError ? QStringLiteral("color: #c62828;") : QString());
 }
 
-void MainWindow::showWarehouseLogin()
+bool MainWindow::promptWarehouseCredentials(const QString &title)
 {
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("仓储管理登录"));
+    dialog.setWindowTitle(title);
     auto *layout = new QFormLayout(&dialog);
     auto *usernameEdit = new QLineEdit(wmsConfiguration_.loginUsername, &dialog);
     auto *passwordEdit = new QLineEdit(wmsConfiguration_.loginPassword, &dialog);
@@ -446,11 +520,19 @@ void MainWindow::showWarehouseLogin()
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
     if (dialog.exec() != QDialog::Accepted) {
-        return;
+        return false;
     }
     if (usernameEdit->text() != wmsConfiguration_.loginUsername
         || passwordEdit->text() != wmsConfiguration_.loginPassword) {
         QMessageBox::warning(this, tr("登录失败"), tr("用户名或密码错误。"));
+        return false;
+    }
+    return true;
+}
+
+void MainWindow::showWarehouseLogin()
+{
+    if (!promptWarehouseCredentials(tr("仓储管理登录"))) {
         return;
     }
     mainTabs_->setTabVisible(warehouseTabIndex_, true);
@@ -461,6 +543,105 @@ void MainWindow::logoutWarehouse()
 {
     mainTabs_->setCurrentIndex(0);
     mainTabs_->setTabVisible(warehouseTabIndex_, false);
+}
+
+void MainWindow::requestScanModeChange(int index)
+{
+    if (updatingScanModeUi_) {
+        return;
+    }
+    const ScanMode requested = index == 1 ? ScanMode::Outbound : ScanMode::Inbound;
+    if (requested == scanMode_) {
+        return;
+    }
+    if (ocrWatcher_.isRunning() || autoWmsState_ != AutoWmsState::Idle) {
+        QMessageBox::information(
+            this, tr("暂时不能切换"), tr("请等待当前 OCR 或仓储操作完成。"));
+        updateScanModeUi();
+        return;
+    }
+    if (!promptWarehouseCredentials(tr("切换入出库模式"))) {
+        updateScanModeUi();
+        return;
+    }
+    scanMode_ = requested;
+    updateScanModeUi();
+    setStatus(
+        scanMode_ == ScanMode::Inbound
+            ? tr("已切换到入库模式")
+            : tr("已切换到出库模式"));
+}
+
+void MainWindow::updateScanModeUi()
+{
+    if (!scanModeCombo_ || !scanModeStatusLabel_) {
+        return;
+    }
+    updatingScanModeUi_ = true;
+    scanModeCombo_->setCurrentIndex(scanMode_ == ScanMode::Inbound ? 0 : 1);
+    scanModeStatusLabel_->setText(
+        scanMode_ == ScanMode::Inbound ? tr("入库") : tr("出库"));
+    scanModeStatusLabel_->setStyleSheet(
+        scanMode_ == ScanMode::Inbound
+            ? QStringLiteral("color: #2e7d32; font-weight: 600;")
+            : QStringLiteral("color: #ef6c00; font-weight: 600;"));
+    updatingScanModeUi_ = false;
+}
+
+void MainWindow::processAutomaticOcr(const QString &ocrText)
+{
+    if (autoWmsState_ != AutoWmsState::Idle) {
+        return;
+    }
+    const QString orderNo = orderNoExtractor_->extract(ocrText);
+    if (orderNo.isEmpty()) {
+        setStatus(tr("自动扫描：未匹配到有效订单号。"));
+        return;
+    }
+    if (wmsConnectionState_ != WmsConnectionState::Connected) {
+        setStatus(tr("识别到订单 %1，但 WMS 服务未连接。").arg(orderNo), true);
+        return;
+    }
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 lastProcessed = automaticOrderCooldowns_.value(orderNo, 0);
+    if (lastProcessed > 0
+        && now - lastProcessed < wmsConfiguration_.autoOperationCooldownMs) {
+        setStatus(tr("自动扫描：订单 %1 处于冷却期。").arg(orderNo));
+        return;
+    }
+    automaticOrderCooldowns_.insert(orderNo, now);
+    for (QHash<QString, qint64>::iterator it = automaticOrderCooldowns_.begin();
+         it != automaticOrderCooldowns_.end();) {
+        if (now - it.value() > wmsConfiguration_.autoOperationCooldownMs * 10LL) {
+            it = automaticOrderCooldowns_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    automaticOrderNo_ = orderNo;
+    if (scanMode_ == ScanMode::Inbound) {
+        autoWmsState_ = AutoWmsState::InboundPending;
+        WmsOrder order;
+        order.orderNo = orderNo;
+        setStatus(tr("识别到订单 %1，正在自动入库…").arg(orderNo));
+        wmsClient_->createInbound(order);
+    } else {
+        autoWmsState_ = AutoWmsState::OutboundQueryPending;
+        setStatus(tr("识别到订单 %1，正在查询出库状态…").arg(orderNo));
+        wmsClient_->getOrder(orderNo);
+    }
+}
+
+void MainWindow::finishAutomaticOperation(
+    const QString &message,
+    bool success)
+{
+    autoWmsState_ = AutoWmsState::Idle;
+    automaticOrderNo_.clear();
+    setStatus(message, !success);
+    setWarehouseStatus(message, !success);
 }
 
 #if defined(OCR_BACKEND_REMOTE)
@@ -566,13 +747,28 @@ void MainWindow::captureFrame()
     }
 
     captureButton_->setEnabled(false);
+    pendingCaptureReason_ = CaptureReason::Manual;
     imageCapture_->capture();
     setStatus(tr("正在获取单帧图片…"));
+}
+
+void MainWindow::captureAutomaticFrame()
+{
+    if (!camera_ || !camera_->isActive() || !imageCapture_
+        || !imageCapture_->isReadyForCapture() || ocrWatcher_.isRunning()
+        || autoWmsState_ != AutoWmsState::Idle
+        || !orderNoExtractor_->isValid()) {
+        return;
+    }
+    pendingCaptureReason_ = CaptureReason::Automatic;
+    imageCapture_->capture();
 }
 
 void MainWindow::handleCapturedImage(int requestId, const QImage &image)
 {
     Q_UNUSED(requestId);
+    const CaptureReason captureReason = pendingCaptureReason_;
+    pendingCaptureReason_ = CaptureReason::None;
 
     lastCapturedImage_ = image;
     capturedImageLabel_->setPixmap(
@@ -581,22 +777,27 @@ void MainWindow::handleCapturedImage(int requestId, const QImage &image)
             Qt::KeepAspectRatio,
             Qt::SmoothTransformation));
 
-    const QString picturesPath =
-        QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
-    const QString outputDirectory = QDir(picturesPath).filePath("CameraDemo");
-    if (!QDir().mkpath(outputDirectory)) {
-        setStatus(tr("已获取图片，但无法创建保存目录：%1").arg(outputDirectory), true);
-    } else {
-        const QString fileName = QString("frame_%1.jpg").arg(
-            QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz"));
-        const QString filePath = QDir(outputDirectory).filePath(fileName);
-        if (lastCapturedImage_.save(filePath, "JPG", 95)) {
-            setStatus(tr("图片已保存，正在进行 OCR 识别…"));
+    if (captureReason == CaptureReason::Manual) {
+        const QString picturesPath =
+            QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+        const QString outputDirectory = QDir(picturesPath).filePath("CameraDemo");
+        if (!QDir().mkpath(outputDirectory)) {
+            setStatus(tr("已获取图片，但无法创建保存目录：%1").arg(outputDirectory), true);
         } else {
-            setStatus(tr("图片保存失败，但将继续进行 OCR 识别。"), true);
+            const QString fileName = QString("frame_%1.jpg").arg(
+                QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz"));
+            const QString filePath = QDir(outputDirectory).filePath(fileName);
+            if (lastCapturedImage_.save(filePath, "JPG", 95)) {
+                setStatus(tr("图片已保存，正在进行 OCR 识别…"));
+            } else {
+                setStatus(tr("图片保存失败，但将继续进行 OCR 识别。"), true);
+            }
         }
+    } else {
+        setStatus(tr("自动扫描：正在进行 OCR 识别…"));
     }
 
+    lastOcrWasAutomatic_ = captureReason == CaptureReason::Automatic;
     startOcr(lastCapturedImage_);
 }
 
@@ -621,6 +822,8 @@ void MainWindow::startOcr(const QImage &image)
 void MainWindow::handleOcrFinished()
 {
     const OcrResponse response = ocrWatcher_.result();
+    const bool automaticScan = lastOcrWasAutomatic_;
+    lastOcrWasAutomatic_ = false;
     if (response.isSuccessful()) {
         ocrResultEdit_->setPlainText(response.text);
         const QString provider = response.provider == QStringLiteral("remote")
@@ -630,6 +833,9 @@ void MainWindow::handleOcrFinished()
             tr("OCR 识别完成（%1），耗时 %2 ms。")
                 .arg(provider)
                 .arg(response.elapsedMs));
+        if (automaticScan) {
+            processAutomaticOcr(response.text);
+        }
     } else {
         ocrResultEdit_->setPlainText(response.error);
         setStatus(response.error, true);
@@ -655,7 +861,15 @@ void MainWindow::updateCameraState(bool active)
 {
     cameraButton_->setText(active ? tr("停止摄像头") : tr("启动摄像头"));
     captureButton_->setEnabled(active && imageCapture_ && imageCapture_->isReadyForCapture());
-    setStatus(active ? tr("正在显示摄像头数据流。") : tr("摄像头已停止。"));
+    if (active) {
+        scanTimer_->start();
+        setStatus(
+            tr("摄像头已启动，每 %1 ms 自动扫描一帧。")
+                .arg(scanTimer_->interval()));
+    } else {
+        scanTimer_->stop();
+        setStatus(tr("摄像头已停止。"));
+    }
 }
 
 void MainWindow::setStatus(const QString &message, bool isError)
@@ -668,6 +882,9 @@ void MainWindow::closeEvent(QCloseEvent *event)
 {
     if (camera_) {
         camera_->stop();
+    }
+    if (scanTimer_) {
+        scanTimer_->stop();
     }
     if (wmsClient_) {
         wmsClient_->disconnectFromServer();

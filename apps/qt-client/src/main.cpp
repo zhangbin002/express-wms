@@ -72,6 +72,20 @@ void loadEnvironmentFile(
         settings.value(
             QStringLiteral("WMS_LOGIN_PASSWORD"), QStringLiteral("wms123456"))
             .toString();
+    wmsConfiguration.orderNoRegex =
+        settings.value(
+            QStringLiteral("ORDER_NO_REGEX"),
+            QStringLiteral("([A-Z0-9][A-Z0-9_-]{5,63})"))
+            .toString();
+    wmsConfiguration.scanIntervalMs =
+        settings.value(QStringLiteral("OCR_SCAN_INTERVAL_MS"), 1000).toInt();
+    wmsConfiguration.autoOperationCooldownMs =
+        settings.value(QStringLiteral("AUTO_WMS_COOLDOWN_MS"), 5000).toInt();
+    wmsConfiguration.defaultScanMode =
+        settings.value(
+            QStringLiteral("WMS_DEFAULT_SCAN_MODE"), QStringLiteral("inbound"))
+            .toString()
+            .toLower();
 }
 }
 

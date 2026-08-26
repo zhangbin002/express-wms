@@ -294,6 +294,10 @@ WMS_CONNECT_TIMEOUT_MS=5000
 WMS_REQUEST_TIMEOUT_MS=10000
 WMS_LOGIN_USERNAME=admin
 WMS_LOGIN_PASSWORD=wms123456
+ORDER_NO_REGEX=(ORDER-[A-Z0-9_-]{3,58})
+OCR_SCAN_INTERVAL_MS=1000
+AUTO_WMS_COOLDOWN_MS=5000
+WMS_DEFAULT_SCAN_MODE=inbound
 ```
 
 OCR 和 WMS 部署在同一台电脑，因此共用 `BACKEND_SERVER_HOST`。服务端始终监听 `0.0.0.0:WMS_PORT`，客户端使用 `BACKEND_SERVER_HOST:WMS_PORT` 连接。
@@ -337,7 +341,14 @@ ctest --test-dir build/services/wms --output-on-failure
 - 软删除订单
 - 使用 `row_version` 检测多客户端并发修改冲突
 
-WMS 客户端在独立 `QThread` 中维护 `QTcpSocket` 长连接，界面线程不会执行阻塞网络操作。本阶段 OCR 与仓储功能相互独立，不会根据识别结果自动入库或出库。
+WMS 客户端在独立 `QThread` 中维护 `QTcpSocket` 长连接，界面线程不会执行阻塞网络操作。
+
+摄像头启动后按照 `OCR_SCAN_INTERVAL_MS` 自动抽取一帧进行 OCR。同一时刻只运行一个 OCR 和一个自动仓储操作；自动帧不会保存到图片目录。识别文本必须匹配 `ORDER_NO_REGEX` 才会触发操作：
+
+- 入库模式：仅使用订单号创建记录，其他字段可以稍后在仓储管理中补充
+- 出库模式：先查询订单状态与 `row_version`，再提交出库
+- 同一订单在 `AUTO_WMS_COOLDOWN_MS` 内不会重复提交
+- 入库/出库模式切换需要验证 `WMS_LOGIN_USERNAME` 和 `WMS_LOGIN_PASSWORD`
 
 数据库字段包括订单号、姓名、手机号、收货地址、一级货架、二级货架、库存状态、入库/出库时间和并发版本号。订单号由 SQLite UNIQUE 约束保证唯一。
 

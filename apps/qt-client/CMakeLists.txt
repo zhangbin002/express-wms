@@ -117,6 +117,8 @@ qt_add_executable(camera_demo
     src/OcrEngine.cpp
     src/OcrEngine.h
     src/OcrProvider.h
+    src/OrderNoExtractor.cpp
+    src/OrderNoExtractor.h
     src/OrderTableModel.cpp
     src/OrderTableModel.h
     src/WmsClient.cpp
@@ -208,6 +210,15 @@ if(BUILD_TESTING AND OCR_BACKEND STREQUAL "remote")
 endif()
 
 if(BUILD_TESTING)
+    add_executable(order_no_extractor_test
+        tests/OrderNoExtractorTest.cpp
+        src/OrderNoExtractor.cpp
+        src/OrderNoExtractor.h
+    )
+    target_include_directories(order_no_extractor_test PRIVATE src)
+    target_link_libraries(order_no_extractor_test PRIVATE Qt6::Core)
+    add_test(NAME order_no_extractor_test COMMAND order_no_extractor_test)
+
     add_executable(wms_client_test
         tests/WmsClientTest.cpp
         src/WmsClient.cpp

@@ -12,6 +12,11 @@ struct WmsConfiguration
     int requestTimeoutMs = 10000;
     QString loginUsername = QStringLiteral("admin");
     QString loginPassword = QStringLiteral("wms123456");
+    QString orderNoRegex =
+        QStringLiteral("([A-Z0-9][A-Z0-9_-]{5,63})");
+    int scanIntervalMs = 1000;
+    int autoOperationCooldownMs = 5000;
+    QString defaultScanMode = QStringLiteral("inbound");
 };
 
 enum class WmsConnectionState

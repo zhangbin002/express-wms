@@ -4,6 +4,7 @@
 #include "WmsClient.h"
 
 #include <QFutureWatcher>
+#include <QHash>
 #include <QImage>
 #include <QMainWindow>
 #include <QMediaCaptureSession>
@@ -20,10 +21,12 @@ class QPushButton;
 class QComboBox;
 class QTableView;
 class QTabWidget;
+class QTimer;
 class QTextEdit;
 class QVideoWidget;
 class QWidget;
 class OrderTableModel;
+class OrderNoExtractor;
 
 class MainWindow final : public QMainWindow
 {
@@ -61,6 +64,8 @@ private slots:
     void deleteSelectedOrder();
     void showWarehouseLogin();
     void logoutWarehouse();
+    void captureAutomaticFrame();
+    void requestScanModeChange(int index);
 
 private:
     void buildUi();
@@ -75,6 +80,28 @@ private:
     WmsOrder orderFromForm() const;
     void populateOrderForm(const WmsOrder &order);
     void setWarehouseStatus(const QString &message, bool isError = false);
+    bool promptWarehouseCredentials(const QString &title);
+    void updateScanModeUi();
+    void processAutomaticOcr(const QString &ocrText);
+    void finishAutomaticOperation(
+        const QString &message,
+        bool success);
+
+    enum class ScanMode {
+        Inbound,
+        Outbound,
+    };
+    enum class CaptureReason {
+        None,
+        Manual,
+        Automatic,
+    };
+    enum class AutoWmsState {
+        Idle,
+        InboundPending,
+        OutboundQueryPending,
+        OutboundMarkPending,
+    };
 
     QVideoWidget *videoWidget_ = nullptr;
     QLabel *capturedImageLabel_ = nullptr;
@@ -83,6 +110,8 @@ private:
     QPushButton *cameraButton_ = nullptr;
     QPushButton *captureButton_ = nullptr;
     QPushButton *openWarehouseButton_ = nullptr;
+    QComboBox *scanModeCombo_ = nullptr;
+    QLabel *scanModeStatusLabel_ = nullptr;
 #if defined(OCR_BACKEND_REMOTE)
     QLabel *ocrServiceLabel_ = nullptr;
     QPushButton *checkOcrServiceButton_ = nullptr;
@@ -92,6 +121,9 @@ private:
     QCamera *camera_ = nullptr;
     QImageCapture *imageCapture_ = nullptr;
     QImage lastCapturedImage_;
+    QTimer *scanTimer_ = nullptr;
+    CaptureReason pendingCaptureReason_ = CaptureReason::None;
+    bool lastOcrWasAutomatic_ = false;
     std::unique_ptr<OcrEngine> ocrEngine_;
     QFutureWatcher<OcrResponse> ocrWatcher_;
 #if defined(OCR_BACKEND_REMOTE)
@@ -100,6 +132,13 @@ private:
 
     WmsConfiguration wmsConfiguration_;
     std::unique_ptr<WmsClient> wmsClient_;
+    std::unique_ptr<OrderNoExtractor> orderNoExtractor_;
+    ScanMode scanMode_ = ScanMode::Inbound;
+    AutoWmsState autoWmsState_ = AutoWmsState::Idle;
+    QString automaticOrderNo_;
+    QHash<QString, qint64> automaticOrderCooldowns_;
+    WmsConnectionState wmsConnectionState_ = WmsConnectionState::Disconnected;
+    bool updatingScanModeUi_ = false;
     QTabWidget *mainTabs_ = nullptr;
     int warehouseTabIndex_ = -1;
     OrderTableModel *orderModel_ = nullptr;
